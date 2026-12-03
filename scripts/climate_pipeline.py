@@ -1011,6 +1011,24 @@ def main():
     # would flag 20 healthy cities red. That is one upstream event, reported
     # once in `upstream`, not 20 station faults. A single dead U.S. feed still
     # trips: it falls behind the stations that are still reporting.
+    # Coverage should never move backwards. When a fetch comes back ending
+    # earlier than what we already published, the upstream feed served fewer
+    # rows than it did last run (seen during the NCEI cloud migration: London
+    # and Helsinki flipped Oct 30 → Sep 29 → Oct 30 across runs). Publishing
+    # that would drop a month off the dashboard, so keep the previous block
+    # for this station and report the regression instead.
+    for code in STATIONS:
+        prev_blk = (existing or {}).get(code) or {}
+        prev = prev_blk.get("last_data_date")
+        new  = last_date_of(result[code])
+        if prev and prev > new and prev_blk.get("yearly"):
+            lost = (datetime.strptime(prev, "%Y-%m-%d").date()
+                    - datetime.strptime(new, "%Y-%m-%d").date()).days
+            regressed.append(f"{code} ({prev} → {new}, -{lost}d)")
+            print(f"  {code}: fetch ends {new}, earlier than published {prev} "
+                  f"— carrying forward existing gold block")
+            result[code] = dict(prev_blk, regression_held=True)
+
     us_codes = [c for c in STATIONS if STATIONS[c]["id"].startswith("USW")]
     us_head  = max((last_date_of(result[c]) for c in us_codes), default=None)
     us_head_d = datetime.strptime(us_head, "%Y-%m-%d").date() if us_head else today
@@ -1032,15 +1050,8 @@ def main():
         if blk["stale"] and code not in KNOWN_STALE:
             unexpected.append(f"{code} ({last}, {lag}d)")
 
-        # Coverage should never move backwards. When it does, the upstream feed
-        # withdrew rows we already published — a data event, not a lag event,
-        # which the absolute threshold above cannot catch.
-        prev = (existing or {}).get(code, {}).get("last_data_date")
-        blk["prev_data_date"] = prev
-        if prev and prev > last:
-            lost = (datetime.strptime(prev, "%Y-%m-%d").date()
-                    - datetime.strptime(last, "%Y-%m-%d").date()).days
-            regressed.append(f"{code} ({prev} → {last}, -{lost}d)")
+        # Regressions were already caught and held above.
+        blk["prev_data_date"] = (existing or {}).get(code, {}).get("last_data_date")
 
     fresh_codes = [c for c in STATIONS if not result[c]["stale"]]
     fresh_dates = sorted(result[c]["last_data_date"] for c in fresh_codes)
@@ -1102,7 +1113,8 @@ def main():
                 fh.write(f"### ⚠ {msg}\n")
 
     if regressed:
-        msg = "COVERAGE REGRESSED — " + ", ".join(regressed)
+        msg = ("COVERAGE REGRESSED (previous data kept) — "
+               + ", ".join(regressed))
         print(f"::warning title=Coverage regression::{msg}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
