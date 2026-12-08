@@ -105,6 +105,7 @@ HURDAT2 storm records joined to tropical-Atlantic SST and global temperature; co
 
 - **Counts follow NHC convention:** a storm is named / hurricane / major on its peak wind while tropical or subtropical. Counting peaks from extratropical stages had over-counted some seasons (2025 showed 6 hurricanes; NHC's total is 5). Stages over East Pacific water are left out too: HURDAT2 keeps the full track of storms that cross Central America, and Bonnie 2022's Pacific major-hurricane stage had pushed 2022 to 9/3 and ACE 110 (NHC: 8/2, ACE 95). The divide follows the Pacific coastline, so a storm crossing land stays Atlantic.
 - **Current season:** HURDAT2 is reanalysed and published once a year, so seasons after its last year come from NHC's operational ATCF b-decks, flagged `preliminary` and excluded from every correlation until HURDAT2 replaces them. A b-deck outage only drops the preliminary season.
+- **Season rollover:** NHC keeps only the current season in `atcf/btk/`; last season moves to `atcf/archive/<year>/` as `.dat.gz`, months before HURDAT2 adds it (usually spring). The pipeline falls back to the archive, so after 2026 rolls out of `btk/` it stays on the dashboard as the latest (complete, preliminary) season until 2027's first storm, and HURDAT2's 2026 release retires the preliminary flag on its own. Each stage is covered in `tests/test_hurricane_pipeline.py`.
 - **1991–2020 normals** for named storms, hurricanes, majors and ACE, so a season can be read against NOAA's baseline.
 - **Featured Houston storms:** Ike (2008), Harvey (2017) and Beryl (2024) — peak, pressure, fastest 24-h intensification, landfalls and season/SST rank computed from the best track, plus curated NHC and attribution-study notes with sources (`FEATURED` in the script).
 - Tests: `python -m unittest discover -s tests -v` (synthetic HURDAT2 and b-deck text, no network).
@@ -196,11 +197,26 @@ Python · pandas · scikit-learn (linear regression) · stdlib-only pipelines wh
 
 ## 🚀 Run locally
 
+`scripts/run_local.sh` does the whole refresh on a Mac or Linux box: Python
+3.11+ venv with the workflow's pins, the pipelines, and optionally a push of the
+gold JSON to the site repo (expected at `../yashhooda`, or `SITE_REPO=`).
+Secrets go in `~/.config/climatepulse.env` (`NOAA_TOKEN=…`, `EIA_API_KEY=…`).
+
+```bash
+bash scripts/run_local.sh                    # climate + hurricane + sealevel + eia
+bash scripts/run_local.sh hurricane --publish   # one pipeline, then push to yashhooda.ai
+FULL_REFRESH=true bash scripts/run_local.sh climate   # ignore the cache, refetch 1970-present
+```
+
+The Action stays the scheduled writer of `cache/`: the script starts from its
+latest commit and puts `cache/` back afterwards, so a later `git pull` can't
+conflict (`--keep-cache` leaves it). Single pipelines still run directly:
+
 ```bash
 export NOAA_TOKEN=your_token
 python scripts/climate_pipeline.py      # or any other pipeline
 
-FORCE_FULL=1 python scripts/climate_pipeline.py   # force a full historical rebuild
+FULL_REFRESH=true python scripts/climate_pipeline.py   # force a full historical rebuild
 ```
 
 `find_stations.py` discovers and TMAX-verifies GHCN station IDs **before** you add them — see *Adding a station* above. Never skip it: the climate pipeline aborts the whole run if a single station returns no data, so one bad ID stops every city from refreshing.
