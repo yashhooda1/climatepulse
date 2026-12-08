@@ -2,7 +2,7 @@
 eia_grid_pipeline.py — keeps the Data Centers dashboard's U.S.-grid context live.
 
 Fetches U.S. total electricity net generation (all sectors) from the EIA API v2
-(total-energy route, MSN ELETPUS, in billion kWh = TWh) and writes
+(total-energy route, MSN ELETPUS; converted to TWh by each row's unit) and writes
 public_data_us_grid_gold.json at repo root. The data-center TWh figures stay
 curated (no machine-readable feed exists); this only refreshes the *denominator*
 so "data centers as a share of the U.S. grid" stays anchored to current generation.
@@ -36,8 +36,22 @@ def fetch_eia(api_key, timeout=60):
         return json.loads(r.read().decode("utf-8", errors="replace"))
 
 
+# EIA reports ELETPUS in whatever unit the row's "unit" field says (currently
+# "Million Kilowatthours" = GWh). Convert by that field rather than assuming.
+TWH_PER_UNIT = {
+    "billion kilowatthours": 1.0,
+    "terawatthours": 1.0,
+    "million kilowatthours": 1e-3,
+    "gigawatthours": 1e-3,
+    "thousand megawatthours": 1e-3,
+}
+# U.S. net generation has been ~1,100–4,500 TWh/yr since the 1960s. Outside
+# this band the unit changed again: keep the last-good file instead of publishing.
+SANE_TWH = (500, 10_000)
+
+
 def parse_eia(payload):
-    """EIA v2 JSON -> {year: twh} (ELETPUS is already billion kWh = TWh)."""
+    """EIA v2 JSON -> {year: twh}, converted by each row's unit field."""
     rows = (payload.get("response") or {}).get("data") or []
     out = {}
     for row in rows:
@@ -46,7 +60,10 @@ def parse_eia(payload):
             val = float(row["value"])
         except (KeyError, ValueError, TypeError):
             continue
-        out[year] = round(val, 1)
+        unit = str(row.get("unit") or "billion kilowatthours").strip().lower()
+        if unit not in TWH_PER_UNIT:
+            raise ValueError(f"unexpected EIA unit {row.get('unit')!r}")
+        out[year] = round(val * TWH_PER_UNIT[unit], 1)
     return out
 
 
@@ -66,6 +83,10 @@ def main():
 
     years = sorted(annual)
     latest = years[-1]
+    if not SANE_TWH[0] <= annual[latest] <= SANE_TWH[1]:
+        print(f"EIA {latest} = {annual[latest]} TWh is outside {SANE_TWH} — unit change? "
+              "skipping, last-good file preserved.")
+        return
     result = {
         "generated_at": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "U.S. EIA API v2 · Total Energy · Electricity Net Generation, Total (All Sectors)",
