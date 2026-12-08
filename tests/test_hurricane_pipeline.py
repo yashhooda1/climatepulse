@@ -1,5 +1,6 @@
 """Offline tests for scripts/hurricane_pipeline.py — synthetic HURDAT2 and
 ATCF b-deck text, no network. Run: python -m unittest discover -s tests -v"""
+import gzip
 import json
 import sys
 import tempfile
@@ -154,6 +155,66 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(g["latest_season"]["complete"])
         self.assertEqual(g["latest_season"]["storms"][0]["name"], "Isaias")
         self.assertEqual(g["normals"]["window"], [1991, 2020])
+
+    # ── 2026 → 2027 rollover ────────────────────────────────────────────────
+    # NHC empties btk/ of last season and moves it to archive/<year>/*.dat.gz,
+    # while HURDAT2 only adds that season the following spring.
+    def _pages(self, hurdat_through, btk_index, extra=None):
+        seasons = [hurdat_storm(f"AL01{y}", "S", [(f"{y}0901", "0000", "", "HU", 60 + y % 40, 990),
+                                                   (f"{y}0901", "0600", "", "HU", 70 + y % 40, 980)])
+                   for y in range(1950, hurdat_through + 1)]
+        tna = "\n".join(f"{y} " + " ".join(["0.1"] * 7 + [f"{(y % 7) / 10:.2f}"] * 3 + ["0.1"] * 2)
+                        for y in range(1948, 2028))
+        gis = "Year,J-D\n" + "\n".join(f"{y},{(y - 1950) / 100:.2f}" for y in range(1950, 2027))
+        hurdat = f"hurdat2-1851-{hurdat_through}-040127.txt"
+        pages = {hp.HURDAT_INDEX: f'<a href="{hurdat}">', hp.HURDAT_INDEX + hurdat: "\n".join(seasons),
+                 hp.TNA_URL: tna, hp.GISTEMP_URL: gis, hp.BTK_INDEX: btk_index}
+        pages.update(extra or {})
+        return pages
+
+    ISAIAS_2026 = "\n".join([btk_line("09", "2026100606", "142N", "445W", 50, 1000, "TS"),
+                             btk_line("09", "2026100612", "145N", "450W", 105, 959, "HU")])
+    ARTHUR_2027 = "\n".join([btk_line("01", "2027061506", "250N", "800W", 40, 1002, "TS", name="ARTHUR"),
+                             btk_line("01", "2027061512", "255N", "805W", 45, 1000, "TS", name="ARTHUR")])
+    ARCHIVE_2026 = hp.BTK_ARCHIVE.format(year=2026)
+
+    def _run(self, pages, now, archive=None):
+        blobs = {k: gzip.compress(v.encode()) for k, v in (archive or {}).items()}
+        with tempfile.TemporaryDirectory() as d:
+            hp.OUT_PATH = Path(d) / "gold.json"
+            hp.main(fetch=pages.__getitem__, now=now, fetch_bytes=blobs.__getitem__)
+            return json.loads(hp.OUT_PATH.read_text())
+
+    def test_archived_season_still_counts_after_btk_rolls_over(self):
+        pages = self._pages(2025, "", {self.ARCHIVE_2026: '<a href="bal092026.dat.gz">'})
+        g = self._run(pages, datetime(2027, 2, 15), {self.ARCHIVE_2026 + "bal092026.dat.gz": self.ISAIAS_2026})
+        self.assertEqual(g["preliminary_years"], [2026])
+        self.assertEqual(g["latest_season"]["year"], 2026)
+        self.assertTrue(g["latest_season"]["complete"])
+        self.assertEqual(g["latest_season"]["storms"][0]["name"], "Isaias")
+
+    def test_new_season_alongside_archived_one(self):
+        pages = self._pages(2025, '<a href="bal012027.dat">',
+                            {self.ARCHIVE_2026: '<a href="bal092026.dat.gz">',
+                             hp.BTK_INDEX + "bal012027.dat": self.ARTHUR_2027})
+        g = self._run(pages, datetime(2027, 6, 20), {self.ARCHIVE_2026 + "bal092026.dat.gz": self.ISAIAS_2026})
+        self.assertEqual(g["preliminary_years"], [2026, 2027])
+        self.assertEqual(g["latest_season"]["year"], 2027)
+        self.assertFalse(g["latest_season"]["complete"])
+        self.assertEqual(g["correlations"]["ace_vs_tna_sst"]["window"], [1950, 2025])
+
+    def test_hurdat_release_retires_the_preliminary_season(self):
+        pages = self._pages(2026, '<a href="bal012027.dat">', {hp.BTK_INDEX + "bal012027.dat": self.ARTHUR_2027})
+        g = self._run(pages, datetime(2027, 7, 1))
+        self.assertEqual(g["reanalysed_through"], 2026)
+        self.assertEqual(g["preliminary_years"], [2027])
+        self.assertEqual(g["correlations"]["ace_vs_tna_sst"]["window"], [1950, 2026])
+
+    def test_off_season_before_first_storm_keeps_last_season(self):
+        pages = self._pages(2025, "", {self.ARCHIVE_2026: '<a href="bal092026.dat.gz">',
+                                       hp.BTK_ARCHIVE.format(year=2027): ""})
+        g = self._run(pages, datetime(2027, 5, 20), {self.ARCHIVE_2026 + "bal092026.dat.gz": self.ISAIAS_2026})
+        self.assertEqual(g["latest_season"]["year"], 2026)
 
     def test_btk_outage_keeps_reanalysed_history(self):
         def fetch(url):

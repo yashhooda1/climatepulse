@@ -20,7 +20,7 @@ Storm counts follow NHC convention: a storm counts as named / hurricane /
 major on its peak wind while tropical or subtropical, not while extratropical.
 """
 
-import csv, io, json, math, re, statistics, urllib.request
+import csv, gzip, io, json, math, re, statistics, urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -29,6 +29,9 @@ HURDAT_INDEX = "https://www.nhc.noaa.gov/data/hurdat/"
 TNA_URL      = "https://psl.noaa.gov/data/correlation/tna.data"
 GISTEMP_URL  = "https://data.giss.nasa.gov/gistemp/tabledata_v4/GLB.Ts+dSST.csv"
 BTK_INDEX    = "https://ftp.nhc.noaa.gov/atcf/btk/"
+# btk/ only holds the current season. Once NHC rolls over, last season's
+# b-decks move here as gzipped .dat.gz files, months before HURDAT2 covers them.
+BTK_ARCHIVE  = "https://ftp.nhc.noaa.gov/atcf/archive/{year}/"
 
 CORR_START_YEAR = 1950          # well-observed window (recon since 1940s, sats since 1966)
 NORMAL_WINDOW   = (1991, 2020)  # NOAA's climate normal for season comparisons
@@ -122,6 +125,12 @@ def _get(url, timeout=60):
         return r.read().decode("utf-8", errors="replace")
 
 
+def _get_bytes(url, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
 # ── HURDAT2 ──────────────────────────────────────────────────────────────────
 def latest_hurdat_url(index_html):
     files = re.findall(r'hurdat2-1851-\d{4}-\d+\.txt', index_html)
@@ -199,27 +208,44 @@ def parse_btk(text):
     return {"id": sid, "name": name, "year": obs[0][0].year, "obs": obs}
 
 
-def fetch_operational(fetch, years):
+def fetch_operational(fetch, years, fetch_bytes=None):
     """Storms for seasons HURDAT2 doesn't cover yet. Fails soft per season:
-    a missing b-deck must never take the reanalysed history down with it."""
+    a missing b-deck must never take the reanalysed history down with it.
+
+    A season is read from btk/ while NHC keeps it there, then from the
+    gzipped archive/<year>/ once it has rolled over (needs fetch_bytes)."""
     out = {}
     try:
         index = fetch(BTK_INDEX)
     except Exception as e:
-        print(f"⚠ ATCF b-deck index unavailable ({e}); skipping preliminary seasons")
-        return out
+        print(f"⚠ ATCF b-deck index unavailable ({e})")
+        index = None
     for y in years:
-        storms = []
-        for f in btk_files(index, y):
+        storms, where = [], "btk"
+        files = btk_files(index, y) if index else []
+        if files:
+            readers = [(f, lambda f=f: fetch(BTK_INDEX + f)) for f in files]
+        elif fetch_bytes:
+            base, where = BTK_ARCHIVE.format(year=y), "archive"
             try:
-                s = parse_btk(fetch(BTK_INDEX + f))
+                files = btk_files(fetch(base), y)
+            except Exception as e:
+                print(f"⚠ ATCF archive for {y} unavailable ({e})")
+                files = []
+            readers = [(f, lambda f=f, base=base: gzip.decompress(fetch_bytes(base + f + ".gz"))
+                        .decode("utf-8", errors="replace")) for f in files]
+        else:
+            readers = []
+        for f, read in readers:
+            try:
+                s = parse_btk(read())
                 if s:
                     storms.append(s)
             except Exception as e:
                 print(f"⚠ {f}: {e}")
         if storms:
             out[y] = storms
-            print(f"ATCF b-decks: {len(storms)} cyclones for {y} (preliminary)")
+            print(f"ATCF b-decks ({where}): {len(storms)} cyclones for {y} (preliminary)")
     return out
 
 
@@ -421,8 +447,11 @@ def normals(metrics):
             "major": avg("major"), "ace": avg("ace")}
 
 
-def main(fetch=_get, now=None):
+def main(fetch=_get, now=None, fetch_bytes=None):
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    # Archived (gzipped) b-decks need raw bytes; injected fetchers opt in explicitly.
+    if fetch_bytes is None and fetch is _get:
+        fetch_bytes = _get_bytes
     hurdat_url = latest_hurdat_url(fetch(HURDAT_INDEX))
     print(f"HURDAT2: {hurdat_url.rsplit('/', 1)[-1]}")
     storms  = list(parse_hurdat2(fetch(hurdat_url)))
@@ -434,7 +463,7 @@ def main(fetch=_get, now=None):
     # pre-season storms are rare but real). Usually just the current season.
     last_reanalysed = max(metrics)
     last_wanted = now.year if now.month >= 5 else now.year - 1
-    prelim_storms = fetch_operational(fetch, range(last_reanalysed + 1, last_wanted + 1))
+    prelim_storms = fetch_operational(fetch, range(last_reanalysed + 1, last_wanted + 1), fetch_bytes)
     prelim = {}
     for y, ss in prelim_storms.items():
         prelim[y] = annual_metrics(ss)[y]

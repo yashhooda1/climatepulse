@@ -416,3 +416,9 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# local runs (scripts/run_local.sh)
+.venv/
+public_data_hurricanes_gold.json
+public_data_sealevel_gold.json
+public_data_us_grid_gold.json
