@@ -4,8 +4,8 @@ JSON, with no Vercel and no publish.
 
 Serves the site repo's static files and answers the read-only /api routes
 that just return a gold file (/api/climate, /api/co2, /api/hurricanes,
-/api/sealevel). Every other /api route returns 404, so chat, Strava and the
-other live panels stay empty in the preview.
+/api/sealevel). Every other /api route (GET or POST) returns 404 quietly, so
+chat, Strava and the other live panels stay empty in the preview.
 
     python scripts/preview_site.py                      # gold from this repo
     python scripts/preview_site.py --gold-dir /tmp/x    # gold from a run's output
@@ -16,6 +16,7 @@ Binds to 127.0.0.1 only. Stdlib only."""
 import argparse
 import http.server
 import json
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -63,6 +64,10 @@ def main():
                 return self._json(200, p.read_bytes(), raw=True)
             return super().do_GET()
 
+        def do_POST(self):
+            # The page pings write endpoints (/api/views etc.). Not served here.
+            return self._json(404, {"error": f"{self.path} isn't served by the local preview"})
+
         def _json(self, code, body, raw=False):
             data = body if raw else json.dumps(body).encode()
             self.send_response(code)
@@ -73,11 +78,22 @@ def main():
             self.wfile.write(data)
 
         def log_message(self, fmt, *args):
-            if self.path.startswith("/api/"):
+            # Only the gold routes are worth a line; the site's other /api calls
+            # (Strava, flights, views…) 404 here by design.
+            name = self.path.split("?", 1)[0][len("/api/"):].rstrip("/")
+            if self.path.startswith("/api/") and name in GOLD:
                 super().log_message(fmt, *args)
 
     url = f"http://127.0.0.1:{a.port}/#climate"
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            # The browser closing a connection mid-transfer (reload, navigating
+            # away) is normal, not a server error — don't print a traceback.
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+                return
+            super().handle_error(request, client_address)
+
+    srv = Server(("127.0.0.1", a.port), Handler)
     for name in GOLD:
         p = gold_path(name)
         print(f"   /api/{name:<10} ← {p if p else 'missing (section will show its fallback)'}")
