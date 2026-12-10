@@ -20,7 +20,7 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 
 | Pipeline | Source | Output | Cadence |
 |---|---|---|---|
-| `climate_pipeline.py` | NOAA GHCN-Daily (29 stations) + humidity (AUS/IAH) | `public_data_climate_gold.json` | Daily |
+| `climate_pipeline.py` | NOAA GHCN-Daily (29 stations) + SMN/INMET (2) + humidity (AUS/IAH) | `public_data_climate_gold.json` | Daily |
 | `hurricane_pipeline.py` | HURDAT2 + NHC ATCF best track · NOAA PSL SST · NASA GISTEMP | `public_data_hurricanes_gold.json` | Daily |
 | `sealevel_pipeline.py` | NOAA/STAR satellite altimetry + NOAA CO-OPS tide gauges | `public_data_sealevel_gold.json` | Daily |
 | `eia_grid_pipeline.py` | EIA API v2 (`ELETPUS`) | `public_data_us_grid_gold.json` | Daily |
@@ -30,7 +30,7 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 
 ### 🌡 Climate — the core pipeline
 
-**Bronze → Silver → Gold** across **29 NOAA stations**, 1970–present. **Houston is the home station**; New York City (Central Park) is its reference — the two largest U.S. cities:
+**Bronze → Silver → Gold** across **29 NOAA stations plus 2 national-service stations (31 cities)**, 1970–present. **Houston is the home station**; New York City (Central Park) is its reference — the two largest U.S. cities:
 
 | Code | Station | GHCN ID | Climate |
 |---|---|---|---|
@@ -63,6 +63,8 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 | ATH | Athens, Greece | `GR000016716` | Hot-summer Mediterranean (Hellinikon — feed dead since Aug 2025, known stale) |
 | MAD | Madrid, Spain | `SP000003195` | Continental Mediterranean, 667 m (Retiro, since 1920) |
 | LIS | Lisbon, Portugal | `PO000008535` | Atlantic Mediterranean (Lisboa Geofísica, since 1900) |
+| MEX | Mexico City, Mexico | SMN `9048` | Subtropical highland, 2,309 m (Tacubaya Observatory — national source, see below) |
+| SAO | São Paulo, Brazil | INMET `A701` (+ `83781` seed) | Humid subtropical, Southern Hemisphere (Mirante de Santana — national source, see below) |
 
 #### 🏠 Houston vs New York City — winters and humidity
 
@@ -78,9 +80,9 @@ Humidity fails soft: if the API is down, the previous run's humidity block is ca
 - **Silver** — cleaned + feature-engineered: `tmean`, `winter_year`, 80°F-day flags, plus a sanity guard dropping physically impossible values
 - **Gold** — annual/seasonal aggregations + linear-regression trend metrics per station
 
-#### 🧊 Coldest reading of the year — all 29 cities
+#### 🧊 Coldest reading of the year — all 31 cities
 
-Every station block carries `annual_lows`: the lowest daily minimum (Tmin) recorded in each calendar year, in **both °F (`tmin_f`) and °C (`tmin_c`)**, with the date, how many days tied that low, and two flags. `partial` marks the in-progress year; `complete` says whether the year passed the same 12-month coverage guard as `yearly`. A sparse year can have missed its coldest night, so it is flagged, not dropped. The top-level `year_lows` block ranks all 29 cities by their coldest reading of the current year (coldest first), built from those station blocks so the two can't disagree.
+Every station block carries `annual_lows`: the lowest daily minimum (Tmin) recorded in each calendar year, in **both °F (`tmin_f`) and °C (`tmin_c`)**, with the date, how many days tied that low, and two flags. `partial` marks the in-progress year; `complete` says whether the year passed the same 12-month coverage guard as `yearly`. A sparse year can have missed its coldest night, so it is flagged, not dropped. The top-level `year_lows` block ranks all 31 cities by their coldest reading of the current year (coldest first), built from those station blocks so the two can't disagree.
 
 The dashboard reads both, and its imperial/metric switcher converts every temperature on the page, so the pipeline itself stays in °F (plus the °C column here).
 
@@ -108,7 +110,10 @@ Environment Canada re-IDed Toronto Pearson on **2013-06-13** when it moved the s
 #### 📉 Data-quality guards
 
 - **Partial years are excluded.** A year needs data in all 12 months to produce an annual mean. Without this guard the in-progress current year is averaged over only the elapsed months — biasing the most recent point low by 1.5–3.5°F and creating a fake "cooling" hook at the end of the trend line that also drags the regression slope down.
-- **Mexico City and São Paulo aren't in GHCN-D usably.** Checked Dec 2026: Mexico City's airport station (`MXM00076680`) has only 0–7 months a year with 20+ days of data, and São Paulo's (`BR00E3-0520`) none in any sampled year, also dead since Aug 2025. They need a national-source backfill (SMN, INMET) like `rmi_backfill.py`, not a GHCN ID.
+- **Mexico City and São Paulo come from national weather services, not NOAA.** Checked Dec 2026: in GHCN-D, Mexico City's airport station (`MXM00076680`) has only 0–7 months a year with 20+ days of data, and São Paulo's (`BR00E3-0520`) none in any sampled year (dead since Aug 2025 too). So `scripts/national_sources.py` reads them straight from the source, in the same row shape as NOAA, so caching and every guard downstream are unchanged:
+  - **Mexico City — SMN** (CONAGUA) daily file for **Tacubaya Observatory, station 9048**: °C, `NULO` = missing. SMN reissues the file every few months, so this city's lag limit is 300 days instead of 75.
+  - **São Paulo — INMET.** The **Mirante de Santana automatic station A701** (mid-2006 on) comes from INMET's yearly bulk ZIPs, hourly → daily Tmax/Tmin on the local day (≥20 hourly readings or the day is empty). Per-year extracts are committed under `data/bronze/inmet/` so each ~100 MB ZIP downloads once. For **1970–2006**, add a one-time BDMEP export of the **conventional station 83781** at the same site as `data/bronze/inmet/83781.csv` (steps in that folder's README); until then São Paulo runs from 2006 with its trend flagged as a short record.
+  - Both are **optional**: if a source is down and the city has no previous block, that run skips it with a warning instead of aborting the other 29. The workflow's count check covers the 29 NOAA cities.
 - **Rome (Ciampino) has a stale feed.** Its GHCN record currently ends 2025-08-24, so Rome's latest complete year lags the others. The partial-year guard means it shows a missing point rather than a distorted one.
 - **Sparse stations may show gaps.** Orly's data coverage is ~0.79, so some of its historical years fail the 12-month test. Charts use `spanGaps: true`, so gaps render cleanly — a missing point is more honest than a six-month "annual" average.
 
@@ -152,7 +157,7 @@ From the current gold data (57 years, 1970–present):
 
 Two patterns hold across stations: **winter nighttime lows warm faster than annual averages** — a greenhouse-gas fingerprint distinct from urban heat island effects — and low-latitude cities show the sharpest growth in extreme-heat days.
 
-With 29 stations the dataset now spans a genuine climatic range: **Helsinki at 60°N** (high-latitude amplification, where warming should be fastest), through the **maritime European cluster** (Amsterdam, Brussels, Paris, London — sea-moderated, narrow seasonal swings), **inland Frankfurt**, to **Mediterranean Rome, Athens and Lisbon**, **high, dry Madrid**, **continental Chicago** and **Kansas City**, **coastal Los Angeles**, and **monsoon Delhi**. That spread is the point: the same regression run against very different climates.
+With 31 cities the dataset now spans a genuine climatic range: **Helsinki at 60°N** (high-latitude amplification, where warming should be fastest), through the **maritime European cluster** (Amsterdam, Brussels, Paris, London — sea-moderated, narrow seasonal swings), **inland Frankfurt**, to **Mediterranean Rome, Athens and Lisbon**, **high, dry Madrid**, **continental Chicago** and **Kansas City**, **coastal Los Angeles**, **high-altitude Mexico City**, **subtropical São Paulo** in the Southern Hemisphere, and **monsoon Delhi**. That spread is the point: the same regression run against very different climates.
 
 > Dashboard "Signal" lines are **computed from this gold data at render time**, not hardcoded — so no figure in the UI can drift from what the pipeline actually produced. Per-decade numbers for newly added stations populate on their first full run.
 

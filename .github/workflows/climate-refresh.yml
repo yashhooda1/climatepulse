@@ -110,7 +110,10 @@ jobs:
           python3 -c "
           import json
           d = json.load(open('public_data_climate_gold.json'))
-          assert len(d['station_codes']) == 29, 'station count regression'
+          optional = {'MEX', 'SAO'}   # national sources (SMN, INMET): may skip a run
+          assert len(set(d['station_codes']) - optional) == 29, 'station count regression'
+          if d.get('skipped_stations'):
+              print('⚠ national source unavailable this run:', d['skipped_stations'])
           assert d.get('home_station') == 'IAH', 'home station missing'
           assert len(d['AUS']['yearly']) > 50 and len(d['IAH']['yearly']) > 50 and len(d['EWR']['yearly']) > 50, 'core series truncated'
           if not (d.get('home_vs') or {}).get('humidity'):
@@ -125,10 +128,10 @@ jobs:
 
       - name: Commit cache + gold back to climatepulse
         run: |
-          mkdir -p cache
+          mkdir -p cache data/bronze/inmet
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A cache public_data_climate_gold.json
+          git add -A cache public_data_climate_gold.json data/bronze/inmet
           echo "--- staged ---"; git diff --staged --stat
           if git diff --staged --quiet; then
             echo "nothing to commit"
