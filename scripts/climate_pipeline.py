@@ -37,7 +37,7 @@ FULL_REFRESH   = os.environ.get("FULL_REFRESH", "").lower() == "true"
 STABLE_THROUGH = END_YEAR - 2          # cached; anything after is refetched every run
 MAX_LAG_DAYS   = 75                    # international: covers normal EU exchange latency
 MAX_LAG_US     = 14                    # U.S. ASOS sites update within days — anything more is a fault
-KNOWN_STALE = {"FCO", "DEL"} # dead upstream since Aug 2025 — shrink as fixed
+KNOWN_STALE = {"FCO", "DEL", "ATH"} # dead upstream since Aug 2025 — shrink as fixed
 MIN_DAYS_PER_MONTH = 12   # a monthly mean needs ~40% of the month to be stable
 
 # ── NOAA quota guard ─────────────────────────────────────────────────────────
@@ -239,6 +239,28 @@ STATIONS = {
         "metric":   True,
         "color":    "#a78bfa",
     },
+    # Verified against NCEI's catalog and sampled years (Dec 2026).
+    "ATH": {
+        # Hellinikon — the only Athens-area GHCN-D station with TMAX/TMIN.
+        # Full years historically, but its feed is on the same NCEI relay
+        # that died in Aug 2025 (Rome, Delhi), hence KNOWN_STALE.
+        "id":       "GR000016716",
+        "name":     "Athens, Greece",
+        "metric":   True,
+        "color":    "#93c5fd",
+    },
+    "MAD": {
+        "id":       "SP000003195",     # Madrid Retiro — city-centre record since 1920
+        "name":     "Madrid, Spain",
+        "metric":   True,
+        "color":    "#f59e0b",
+    },
+    "LIS": {
+        "id":       "PO000008535",     # Lisboa Geofísica — record since 1900
+        "name":     "Lisbon, Portugal",
+        "metric":   True,
+        "color":    "#5eead4",
+    },
 }
 
 DAILY_COLS = ["date", "year", "month", "tmax", "tmin", "tmean"]
@@ -247,7 +269,8 @@ GHCN_COUNTRY = {
     "US": "United States", "UK": "United Kingdom", "NL": "Netherlands",
     "BE": "Belgium",       "FR": "France",         "IT": "Italy",
     "FI": "Finland",       "IN": "India",          "CA": "Canada",
-    "GM": "Germany",
+    "GM": "Germany",       "GR": "Greece",         "SP": "Spain",
+    "PO": "Portugal",
 }
  
 # Curated, human-readable context. Kept short: the UI shows this under the row.
@@ -266,6 +289,9 @@ STATION_NOTES = {
     "YYZ": "Toronto Pearson — stitched across Environment Canada's 2013 ID change (CAN06158733 → CAN06158731); the pre-2013 ID alone gives an even steeper trend, so the seam isn't driving it.",
     "MCI": "Kansas City Intl since Nov 1972, Downtown Airport before — the NWS threaded record, stitched like Toronto.",
     "FRA": "Frankfurt Airport (Rhein-Main) — Germany's main hub, inland in the Rhine-Main basin; the record runs unbroken from 1934.",
+    "ATH": "Hellinikon, on the Saronic coast. Full record to 2024; NCEI relay dead since Aug 2025, like Rome and Delhi.",
+    "MAD": "Retiro Park — central Madrid at 667 m; the Meseta's hot, dry summers and cold nights.",
+    "LIS": "Lisboa Geofísica — record since 1900; Atlantic-moderated Mediterranean climate.",
     "MCO": "Orlando Intl — NOAA has no complete years 1971–1974, so the trend fits 52 of 56.",
 }
  
