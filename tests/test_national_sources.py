@@ -130,11 +130,55 @@ class INMET(unittest.TestCase):
     def test_year_boundary_stub_does_not_replace_full_day(self):
         full = pd.DataFrame({"date": ["2024-12-31"], "tmax_c": [30.0], "tmin_c": [20.0]})
         stub = pd.DataFrame({"date": ["2024-12-31"], "tmax_c": [None], "tmin_c": [None]})
-        cfg = {"inmet_auto": "A701", "inmet_auto_start": "2006-07-01"}
+        cfg = {"inmet_auto": "A701", "inmet_auto_start": "2024-01-01"}
         with mock.patch.object(ns, "inmet_seed_path", return_value=None), \
              mock.patch.object(ns, "_inmet_year", side_effect=[full, stub]):
             out = ns.fetch_inmet(cfg, [2024, 2025], current_year=2026)
         self.assertEqual(len(out[out["datatype"] == "TMAX"]), 1)
+
+
+class INMETResilience(unittest.TestCase):
+    def test_years_before_the_request_are_retried(self):
+        """A year that failed earlier (a hole behind the cache) is asked for
+        again on an incremental run that only requests the latest years."""
+        seen = []
+        def fake_year(auto_id, y, cur):
+            seen.append(y)
+            return pd.DataFrame({"date": [f"{y}-03-01"], "tmax_c": [25.0], "tmin_c": [15.0]})
+        cfg = {"inmet_auto": "A701", "inmet_auto_start": "2006-07-01"}
+        with mock.patch.object(ns, "inmet_seed_path", return_value=None), \
+             mock.patch.object(ns, "_inmet_year", side_effect=fake_year):
+            out = ns.fetch_inmet(cfg, [2025, 2026], current_year=2026)
+        self.assertEqual(seen, list(range(2006, 2027)))
+        self.assertIn("2009-03-01", set(out["date"]))
+
+    def _resp(self, status, body, headers):
+        r = mock.MagicMock(status_code=status, headers=headers)
+        r.__enter__.return_value = r
+        r.iter_content.return_value = [body] if isinstance(body, bytes) else body
+        return r
+
+    def test_download_resumes_after_broken_stream(self):
+        def broken():
+            yield b"abcd"
+            raise OSError("Connection broken: IncompleteRead")
+        calls = []
+        def get(url, headers, timeout, stream):
+            calls.append(headers.get("Range"))
+            if len(calls) == 1:
+                return self._resp(200, broken(), {"Content-Length": "10"})
+            return self._resp(206, b"efghij", {"Content-Range": "bytes 4-9/10"})
+        with mock.patch.object(ns.requests, "get", side_effect=get):
+            self.assertEqual(ns._download("u"), b"abcdefghij")
+        self.assertEqual(calls, [None, "bytes=4-"])
+
+    def test_download_gives_up_and_rejects_short_files(self):
+        with mock.patch.object(ns.requests, "get",
+                               return_value=self._resp(200, b"abc", {"Content-Length": "10"})):
+            self.assertIsNone(ns._download("u", attempts=2))
+        with mock.patch.object(ns.requests, "get",
+                               return_value=self._resp(404, b"", {})):
+            self.assertIsNone(ns._download("u"))
 
 
 class PipelineWiring(unittest.TestCase):
