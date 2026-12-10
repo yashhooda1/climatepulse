@@ -192,6 +192,38 @@ def parse_inmet_hourly(text: str, utc_offset_h: int = -3) -> pd.DataFrame:
     return g[["date", "tmax_c", "tmin_c"]]
 
 
+def _download(url: str, attempts: int = 4, timeout: int = 600) -> bytes | None:
+    """GET a large file whole. INMET's ~100 MB ZIPs sometimes drop mid-stream
+    (seen live: IncompleteRead at 34 of 88 MB), so a broken transfer resumes
+    with a Range request instead of starting over, and the result must match
+    Content-Length before anyone tries to unzip it."""
+    buf, total = bytearray(), None
+    for attempt in range(1, attempts + 1):
+        headers = dict(UA)
+        if buf:
+            headers["Range"] = f"bytes={len(buf)}-"
+        try:
+            with requests.get(url, headers=headers, timeout=timeout, stream=True) as r:
+                if r.status_code == 200 and buf:
+                    buf = bytearray()          # server ignored Range — start over
+                elif r.status_code not in (200, 206):
+                    print(f"    {url} → HTTP {r.status_code} (attempt {attempt})")
+                    if r.status_code in (403, 404, 410):
+                        return None
+                    continue
+                if total is None:
+                    cl = r.headers.get("Content-Range", "").rpartition("/")[2] or r.headers.get("Content-Length")
+                    total = int(cl) if cl and cl.isdigit() else None
+                for chunk in r.iter_content(1 << 20):
+                    buf.extend(chunk)
+            if total is None or len(buf) >= total:
+                return bytes(buf)
+        except Exception as e:
+            print(f"    download interrupted at {len(buf) >> 20} MB (attempt {attempt}): {e}")
+    print(f"    gave up on {url} after {attempts} attempts")
+    return None
+
+
 def _inmet_year(auto_id: str, year: int, current_year: int) -> pd.DataFrame | None:
     """Daily rows for one station-year, from the local extract when it is
     still valid, else by downloading that year's ZIP once."""
@@ -211,15 +243,11 @@ def _inmet_year(auto_id: str, year: int, current_year: int) -> pd.DataFrame | No
     if extract.exists() and (remote_mod is None or remote_mod == meta.get("last_modified")):
         return pd.read_csv(extract)
 
+    data = _download(url)
+    if data is None:
+        return pd.read_csv(extract) if extract.exists() else None
     try:
-        with requests.get(url, headers=UA, timeout=600, stream=True) as r:
-            if r.status_code != 200:
-                print(f"    INMET {year}.zip → HTTP {r.status_code}")
-                return pd.read_csv(extract) if extract.exists() else None
-            buf = io.BytesIO()
-            for chunk in r.iter_content(1 << 20):
-                buf.write(chunk)
-        with zipfile.ZipFile(buf) as z:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
             names = [n for n in z.namelist() if f"_{auto_id}_" in n.upper()]
             if not names:
                 print(f"    INMET {year}.zip has no {auto_id} file")
@@ -284,8 +312,12 @@ def fetch_inmet(cfg, years, current_year=None):
         print(f"    INMET seed {seed.name}: {s['tmax_c'].notna().sum()} days before {auto_start}")
         parts.append(s)
 
+    # Every year since the automatic station started, not just the ones the
+    # caller asked for: saved years load from data/bronze/inmet for free, and a
+    # year whose download failed earlier is retried instead of staying a hole
+    # behind the cache. Callers dedupe on date, so the overlap is harmless.
     first_auto = int(auto_start[:4])
-    for y in [y for y in years if y >= first_auto]:
+    for y in range(first_auto, max(years) + 1):
         d = _inmet_year(auto_id, y, current_year)
         if d is not None and not d.empty:
             parts.append(d[d["date"] >= auto_start])
@@ -299,7 +331,7 @@ def fetch_inmet(cfg, years, current_year=None):
                .dropna(subset=["tmax_c", "tmin_c"])
                .drop_duplicates(subset="date", keep="last"))
     out = _long(daily)
-    return _in_years(out, years) if out is not None else None
+    return out   # all years: see the loop comment above
 
 
 def fetch_national(cfg, years):
