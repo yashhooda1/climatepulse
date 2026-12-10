@@ -756,6 +756,65 @@ def year_is_usable(ms):
     return len(ms) == 12 and bool((ms["days"] >= MIN_DAYS_PER_MONTH).all())
 
 
+def f_to_c(f):
+    return round((float(f) - 32.0) * 5.0 / 9.0, 1)
+
+
+def compute_annual_lows(daily, current_year=None):
+    """Coldest daily minimum (TMIN) observed in each calendar year, in both
+    °F and °C, with the date it happened.
+
+    Unlike `yearly`, every year with data is kept, including the in-progress
+    year. `complete` says whether the year passed the same 12-month coverage
+    guard as `yearly`; a sparse year can have missed its coldest night, so the
+    UI should mark it rather than hide it. Ties report the first date and the
+    number of days that hit the same low."""
+    current_year = END_YEAR if current_year is None else current_year
+    out = []
+    for y, yd in daily.groupby("year"):
+        yd = yd.dropna(subset=["tmin"])
+        if yd.empty:
+            continue
+        lo = float(yd["tmin"].min())
+        hits = yd[yd["tmin"] == lo].sort_values("date")
+        out.append({
+            "year":       int(y),
+            "tmin_f":     round(lo, 1),
+            "tmin_c":     f_to_c(lo),
+            "date":       pd.Timestamp(hits["date"].iloc[0]).strftime("%Y-%m-%d"),
+            "tied_days":  int(len(hits)),
+            "days":       int(len(yd)),
+            "complete":   year_is_usable(monthly_stats(yd)),
+            "partial":    int(y) >= current_year,
+        })
+    return out
+
+
+def summarize_year_lows(result, year):
+    """Top-level `year_lows`: every station's coldest reading in `year`,
+    coldest first. Built from the station blocks so it can never disagree
+    with them; a station with no data that year is listed under `missing`."""
+    rows, missing = [], []
+    for code in STATIONS:
+        blk = result.get(code) or {}
+        hit = next((r for r in blk.get("annual_lows") or [] if r["year"] == year), None)
+        if hit is None:
+            missing.append(code)
+            continue
+        rows.append({"code": code, "name": blk.get("name", STATIONS[code]["name"]),
+                     "color": blk.get("color"), **hit})
+    rows.sort(key=lambda r: r["tmin_f"])
+    return {
+        "year":     year,
+        "partial":  year >= END_YEAR,
+        "stations": rows,
+        "missing":  missing,
+        "coldest":  rows[0]["code"] if rows else None,
+        "mildest":  rows[-1]["code"] if rows else None,
+        "units":    {"tmin_f": "°F", "tmin_c": "°C"},
+    }
+
+
 # ── Gold: compute stats ──────────────────────────────────────────────────────
 def compute_gold(daily, station_cfg):
     years = sorted(daily["year"].unique())
@@ -892,6 +951,7 @@ def compute_gold(daily, station_cfg):
         "heat_ytd":         heat_ytd,
         "monthly":          monthly,
         "winter":           wyr.to_dict(orient="records"),
+        "annual_lows":      compute_annual_lows(daily),
     }
 
 
@@ -1075,6 +1135,8 @@ def main():
     result["home_station"]   = HOME_STATION
     result["home_vs"]        = (compare_home(result[HOME_STATION], result[HOME_REF])
                                 if HOME_STATION in result and HOME_REF in result else None)
+    # Coldest reading of the current year, every station, °F and °C.
+    result["year_lows"]        = summarize_year_lows(result, END_YEAR)
     result["stations"]         = build_station_roster(result)
     result["stations_summary"] = summarize_roster(result["stations"])
 
@@ -1094,6 +1156,11 @@ def main():
               f"{len(blk['yearly'])} yrs, through "
               f"{blk['last_data_date']} ({blk['lag_days']}d)"
               f"{'  ⚠ STALE' if blk['stale'] else ''}")
+    yl = result["year_lows"]
+    if yl["stations"]:
+        c = yl["stations"][0]
+        print(f"   {yl['year']} coldest: {c['name']} {c['tmin_f']}°F / {c['tmin_c']}°C "
+              f"on {c['date']} ({len(yl['stations'])} cities, missing: {yl['missing'] or 'none'})")
 
     if unexpected:
         msg = "NEW STALE STATIONS: " + ", ".join(unexpected)
