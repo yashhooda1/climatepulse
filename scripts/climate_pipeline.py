@@ -259,6 +259,11 @@ STATIONS = {
         "color":    "#f59e0b",
     },
     "LIS": {
+        # GHCN-D's copy of Geofísica is nearly empty 2020–2025 (73/78/157/0/0/2
+        # days). The same station's Global Summary of the Day fills 2020–2022.
+        # Same site only — the airport (08536) was considered and rejected.
+        "gsod_fill": "08535099999",
+        "cache_id":  "PO000008535+GSOD08535099999",   # forces one rebuild with the fill
         "id":       "PO000008535",     # Lisboa Geofísica — record since 1900
         "name":     "Lisbon, Portugal",
         "metric":   True,
@@ -328,7 +333,7 @@ STATION_NOTES = {
     "FRA": "Frankfurt Airport (Rhein-Main) — Germany's main hub, inland in the Rhine-Main basin; the record runs unbroken from 1934.",
     "ATH": "Hellinikon, on the Saronic coast. Full record to 2024; NCEI relay dead since Aug 2025, like Rome and Delhi.",
     "MAD": "Retiro Park — central Madrid at 667 m; the Meseta's hot, dry summers and cold nights.",
-    "LIS": "Lisboa Geofísica — record since 1900; Atlantic-moderated Mediterranean climate.",
+    "LIS": "Lisboa Geofísica — record since 1900. GHCN-D's copy is nearly empty 2020–2025, so 2020–2022 are filled from the same station's NOAA daily summaries (GSOD); 2023–2024 have no Geofísica data anywhere at NOAA.",
     "MEX": "Tacubaya Observatory (SMN 9048), Mexico City's record since 1877, at 2,309 m. From SMN's daily files, which lag by months; not in NOAA's GHCN-D.",
     "SAO": "Mirante de Santana: INMET automatic station A701 since 2006 (hourly, aggregated to daily). 1970–2005 needs the one-time BDMEP seed for conventional station 83781 at the same site.",
     "MCO": "Orlando Intl — NOAA has no complete years 1971–1974, so the trend fits 52 of 56.",
@@ -535,6 +540,66 @@ def fetch_bulk(station_cfg, years):
 
 
 BULK_MIN_YEARS = 3   # fetches longer than this go through fetch_bulk first
+
+
+def fetch_gsod(gsod_id, years):
+    """NOAA Global Summary of the Day for one station, in the long TMAX/TMIN
+    shape. GSOD is built from transmitted synoptic reports, a different path
+    from GHCN-D, so it can hold days GHCN-D lost. Values are already °F;
+    9999.9 means missing. None on any failure — a fill is best-effort."""
+    params = {
+        "dataset":   "global-summary-of-the-day",
+        "stations":  gsod_id,
+        "startDate": f"{min(years)}-01-01",
+        "endDate":   f"{max(years)}-12-31",
+        "dataTypes": "MAX,MIN",
+        "format":    "csv",
+    }
+    try:
+        r = requests.get(HUMIDITY_URL, params=params, timeout=180)
+        if r.status_code != 200:
+            print(f"    GSOD {gsod_id} HTTP {r.status_code}")
+            return None
+        df = pd.read_csv(io.StringIO(r.text))
+        df.columns = [c.strip().lower() for c in df.columns]
+        if df.empty or "date" not in df.columns:
+            return None
+        for c in ("max", "min"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+            df.loc[df[c] >= 9999, c] = None
+        df = df.dropna(subset=["max", "min"])
+        return pd.concat([
+            pd.DataFrame({"date": df["date"], "datatype": "TMAX", "value": df["max"]}),
+            pd.DataFrame({"date": df["date"], "datatype": "TMIN", "value": df["min"]}),
+        ], ignore_index=True)
+    except Exception as e:
+        print(f"    GSOD {gsod_id} failed: {e}")
+        return None
+
+
+def merge_fill(base, fill):
+    """Add `fill` days that `base` doesn't have as a complete TMAX+TMIN pair.
+    A day `base` has in full is never touched. A day it has only half of is
+    replaced whole by the fill's pair, so process() never mixes sources
+    within a day. Both frames are long (date, datatype, value)."""
+    if fill is None or fill.empty:
+        return base, 0
+    def keyed(df):
+        df = df[["date", "datatype", "value"]].copy()
+        df["date"] = df["date"].astype(str).str[:10]
+        return df
+    fill = keyed(fill)
+    if base is None or base.empty:
+        days = fill.groupby("date")["datatype"].nunique()
+        return fill, int((days == 2).sum())
+    base = keyed(base)
+    have = base.groupby("date")["datatype"].nunique()
+    complete = set(have[have == 2].index)
+    fdays = fill.groupby("date")["datatype"].nunique()
+    add = set(fdays[fdays == 2].index) - complete
+    out = pd.concat([base[~base["date"].isin(add)], fill[fill["date"].isin(add)]],
+                    ignore_index=True)
+    return out, len(add)
 
 
 def fetch_segmented(station_cfg, years):
@@ -1064,7 +1129,8 @@ def main():
     result = {}
     for code, cfg in STATIONS.items():
         print(f"\n── {code} — {cfg['name']} ──")
-        cached = load_cache(code, cfg["id"])
+        cache_id = cfg.get("cache_id", cfg["id"])
+        cached = load_cache(code, cache_id)
         if cached is not None:
             cached = cached[DAILY_COLS]          # drop station_id before concat
             cached_max = int(cached["year"].max())
@@ -1075,6 +1141,9 @@ def main():
             print(f"  cache miss — full fetch {START_YEAR}–{END_YEAR}")
 
         df_raw = fetch_noaa(cfg, years)
+        if cfg.get("gsod_fill"):
+            df_raw, n_fill = merge_fill(df_raw, fetch_gsod(cfg["gsod_fill"], years))
+            print(f"    GSOD {cfg['gsod_fill']}: filled {n_fill} days GHCN-D was missing")
 
         # Quota hit: keep last run's gold block for this station untouched.
         # Nothing is cached, so the next run with quota refetches cleanly.
@@ -1118,9 +1187,9 @@ def main():
             if existing and code in existing:
                 print(f"  Keeping existing gold block for {code}")
                 result[code] = existing[code]
-            save_cache(code, daily, cfg["id"])
+            save_cache(code, daily, cache_id)
             continue
-        save_cache(code, daily, cfg["id"])
+        save_cache(code, daily, cache_id)
         yrs = sorted(daily["year"].unique())
         print(f"  {code}: {len(daily)} rows, {yrs[0]}–{yrs[-1]}")
 
