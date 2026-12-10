@@ -230,6 +230,15 @@ STATIONS = {
         "metric":   False,
         "color":    "#34d399",
     },
+    "FRA": {
+        # Frankfurt Airport (GHCN name "RHEIN MAIN", WMO 10637). Verified
+        # against NCEI: TMAX/TMIN 1934 → present, full years spot-checked.
+        # Like the other European feeds it lags ~40 days.
+        "id":       "GMW00035032",
+        "name":     "Frankfurt, Germany",
+        "metric":   True,
+        "color":    "#a78bfa",
+    },
 }
 
 DAILY_COLS = ["date", "year", "month", "tmax", "tmin", "tmean"]
@@ -238,6 +247,7 @@ GHCN_COUNTRY = {
     "US": "United States", "UK": "United Kingdom", "NL": "Netherlands",
     "BE": "Belgium",       "FR": "France",         "IT": "Italy",
     "FI": "Finland",       "IN": "India",          "CA": "Canada",
+    "GM": "Germany",
 }
  
 # Curated, human-readable context. Kept short: the UI shows this under the row.
@@ -255,6 +265,7 @@ STATION_NOTES = {
     "DCA": "Reagan National — Washington DC's official record station.",
     "YYZ": "Toronto Pearson — stitched across Environment Canada's 2013 ID change (CAN06158733 → CAN06158731); the pre-2013 ID alone gives an even steeper trend, so the seam isn't driving it.",
     "MCI": "Kansas City Intl since Nov 1972, Downtown Airport before — the NWS threaded record, stitched like Toronto.",
+    "FRA": "Frankfurt Airport (Rhein-Main) — Germany's main hub, inland in the Rhine-Main basin; the record runs unbroken from 1934.",
     "MCO": "Orlando Intl — NOAA has no complete years 1971–1974, so the trend fits 52 of 56.",
 }
  
