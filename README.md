@@ -73,6 +73,12 @@ Humidity fails soft: if the API is down, the previous run's humidity block is ca
 - **Silver** — cleaned + feature-engineered: `tmean`, `winter_year`, 80°F-day flags, plus a sanity guard dropping physically impossible values
 - **Gold** — annual/seasonal aggregations + linear-regression trend metrics per station
 
+#### 🧊 Coldest reading of the year — all 24 cities
+
+Every station block carries `annual_lows`: the lowest daily minimum (Tmin) recorded in each calendar year, in **both °F (`tmin_f`) and °C (`tmin_c`)**, with the date, how many days tied that low, and two flags. `partial` marks the in-progress year; `complete` says whether the year passed the same 12-month coverage guard as `yearly`. A sparse year can have missed its coldest night, so it is flagged, not dropped. The top-level `year_lows` block ranks all 24 cities by their coldest reading of the current year (coldest first), built from those station blocks so the two can't disagree.
+
+The dashboard reads both, and its imperial/metric switcher converts every temperature on the page, so the pipeline itself stays in °F (plus the °C column here).
+
 #### ⚠️ Adding a station: verify the ID first
 
 **GHCN station IDs cannot be guessed.** The network-code letter varies by country — Finland uses `FI0…`, the Netherlands `NLE…`, France `FRM…`, Belgium `BE000…`, Italy `IT000…`. Many international stations also report only precipitation or mean temperature, with no `TMAX`/`TMIN`, which this pipeline requires. And a bad ID makes the run **abort for every city**, not just the new one.
