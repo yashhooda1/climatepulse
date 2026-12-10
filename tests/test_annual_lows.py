@@ -72,7 +72,7 @@ class KansasCityStation(unittest.TestCase):
         self.assertEqual(gap, pd.Timedelta(days=1))   # no overlap, no hole
         self.assertIsNone(new_end)
         self.assertEqual(cfg["id"], new)
-        self.assertEqual(len(cp.STATIONS), 26)
+        self.assertEqual(len(cp.STATIONS), 29)
 
 
 if __name__ == "__main__":
