@@ -25,6 +25,9 @@ import os, io, sys, json, time, requests, numpy as np, pandas as pd
 from pathlib import Path
 from datetime import datetime, timezone
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from national_sources import fetch_national, inmet_seed_path  # noqa: E402
+
 NOAA_TOKEN = os.environ.get("NOAA_TOKEN", "")
 START_YEAR = 1970
 END_YEAR   = datetime.now(timezone.utc).year
@@ -261,7 +264,41 @@ STATIONS = {
         "metric":   True,
         "color":    "#5eead4",
     },
+    # Not in GHCN-D usably (Dec 2026 check) — national-service sources, see
+    # national_sources.py. "optional": a source outage skips the city for that
+    # run (warning) instead of aborting all of them.
+    "MEX": {
+        "id":          "SMN-9048",
+        "source":      "smn",
+        "smn_id":      "9048",
+        "smn_state":   "df",
+        "name":        "Mexico City, Mexico",
+        "metric":      True,
+        "color":       "#fb923c",
+        "country":     "Mexico",
+        "optional":    True,
+        "max_lag_days": 300,       # SMN reissues its daily files every few months
+        "catalog_url": "https://smn.conagua.gob.mx/tools/RESOURCES/Normales_Climatologicas/catalogo/cat_df.html",
+    },
+    "SAO": {
+        "id":               "INMET-A701",   # becomes INMET-83781+A701 with the seed
+        "source":           "inmet",
+        "inmet_auto":       "A701",
+        "inmet_auto_start": "2006-07-01",
+        "inmet_seed":       "83781",
+        "name":             "São Paulo, Brazil",
+        "metric":           True,
+        "color":            "#facc15",
+        "country":          "Brazil",
+        "optional":         True,
+        "catalog_url":      "https://portal.inmet.gov.br/dadoshistoricos",
+    },
 }
+
+# The cache key changes when the BDMEP history seed is added, so the cache
+# rebuilds with the pre-2006 years instead of keeping the automatic-only run.
+if inmet_seed_path(STATIONS["SAO"]):
+    STATIONS["SAO"]["id"] = "INMET-83781+A701"
 
 DAILY_COLS = ["date", "year", "month", "tmax", "tmin", "tmean"]
 
@@ -292,6 +329,8 @@ STATION_NOTES = {
     "ATH": "Hellinikon, on the Saronic coast. Full record to 2024; NCEI relay dead since Aug 2025, like Rome and Delhi.",
     "MAD": "Retiro Park — central Madrid at 667 m; the Meseta's hot, dry summers and cold nights.",
     "LIS": "Lisboa Geofísica — record since 1900; Atlantic-moderated Mediterranean climate.",
+    "MEX": "Tacubaya Observatory (SMN 9048), Mexico City's record since 1877, at 2,309 m. From SMN's daily files, which lag by months; not in NOAA's GHCN-D.",
+    "SAO": "Mirante de Santana: INMET automatic station A701 since 2006 (hourly, aggregated to daily). 1970–2005 needs the one-time BDMEP seed for conventional station 83781 at the same site.",
     "MCO": "Orlando Intl — NOAA has no complete years 1971–1974, so the trend fits 52 of 56.",
 }
  
@@ -325,7 +364,7 @@ def build_station_roster(result):
             "home":            code == HOME_STATION,
             "ghcn_id":         sid,
             "name":            blk["name"],
-            "country":         GHCN_COUNTRY.get(sid[:2], sid[:2]),
+            "country":         cfg.get("country") or GHCN_COUNTRY.get(sid[:2], sid[:2]),
             "color":           blk["color"],
             "status":          status,
             "active":          status == "active",
@@ -340,7 +379,8 @@ def build_station_roster(result):
             "slope_annual":    blk["slope_annual"],
             "trend_reliable":  blk.get("trend_reliable", False),
             "note":            STATION_NOTES.get(code),
-            "catalog_url":     CATALOG_URL.format(sid=sid),
+            "catalog_url":     cfg.get("catalog_url") or CATALOG_URL.format(sid=sid),
+            "source":          cfg.get("source", "ghcnd"),
         })
  
     # Healthy first, then by how far behind they are — the list doubles as a
@@ -522,6 +562,9 @@ def fetch_segmented(station_cfg, years):
 
 
 def fetch_noaa(station_cfg, years):
+    if station_cfg.get("source"):
+        # National weather service, not NOAA: no CDO quota, no token.
+        return fetch_national(station_cfg, years)
     if station_cfg.get("segments"):
         # Bulk-only: CDO's per-year fetch can't know which ID owns which dates.
         return fetch_segmented(station_cfg, years)
@@ -1101,6 +1144,14 @@ def main():
     if not result:
         sys.exit("Nothing computed — aborting.")
 
+    # A national-source city that couldn't be fetched (and has no previous
+    # block) is left out of this run rather than aborting the other cities.
+    skipped = [c for c in STATIONS if c not in result and STATIONS[c].get("optional")]
+    for c in skipped:
+        print(f"::warning title=Source unavailable::{c} ({STATIONS[c]['name']}) skipped this run")
+        STATIONS.pop(c)
+    result["skipped_stations"] = skipped
+
     for code in STATIONS:
         if code not in result:
             sys.exit(f"Missing {code} — aborting.")
@@ -1156,7 +1207,7 @@ def main():
             blk["behind_network_days"] = (us_head_d - last_d).days
             blk["stale"] = blk["behind_network_days"] > MAX_LAG_US
         else:
-            blk["stale"] = lag > MAX_LAG_DAYS
+            blk["stale"] = lag > STATIONS[code].get("max_lag_days", MAX_LAG_DAYS)
         if blk["stale"] and code not in KNOWN_STALE:
             unexpected.append(f"{code} ({last}, {lag}d)")
 
