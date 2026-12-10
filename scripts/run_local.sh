@@ -8,6 +8,7 @@
 #   bash scripts/run_local.sh                       climate + hurricane + sealevel + eia, no publish
 #   bash scripts/run_local.sh hurricane             just one (climate|hurricane|sealevel|eia|co2)
 #   bash scripts/run_local.sh --publish             ...and push the gold files to the site repo
+#   bash scripts/run_local.sh climate --preview     ...then open the site locally on the new gold
 #   FULL_REFRESH=true bash scripts/run_local.sh climate   ignore the cache, refetch 1970-present
 #
 # Secrets: NOAA_TOKEN (climate) and EIA_API_KEY (eia) come from the environment
@@ -20,11 +21,12 @@ SITE_REPO="${SITE_REPO:-$(dirname "$ROOT")/yashhooda}"
 ENV_FILE="${CLIMATEPULSE_ENV:-$HOME/.config/climatepulse.env}"
 cd "$ROOT" || exit 1
 
-PUBLISH=0; KEEP_CACHE=0; WANT=()
+PUBLISH=0; KEEP_CACHE=0; PREVIEW=0; WANT=()
 for a in "$@"; do
     case "$a" in
         --publish)    PUBLISH=1 ;;
         --keep-cache) KEEP_CACHE=1 ;;
+        --preview)    PREVIEW=1 ;;
         climate|hurricane|sealevel|eia|co2) WANT+=("$a") ;;
         -h|--help) sed -n 2,17p "$0"; exit 0 ;;
         *) echo "unknown argument: $a" >&2; exit 2 ;;
@@ -89,11 +91,23 @@ if [ "$PUBLISH" = 1 ] && [ ${#PRODUCED[@]} -gt 0 ]; then
     fi
 fi
 
+# Snapshot this run's gold before the reset below puts the tracked copies back.
+PREVIEW_DIR=""
+if [ "$PREVIEW" = 1 ]; then
+    PREVIEW_DIR="$(mktemp -d -t climatepulse-preview)"
+    for f in "${PRODUCED[@]}"; do cp "$f" "$PREVIEW_DIR/"; done
+fi
+
 # Leave cache/ and the tracked gold as the Action last committed them, so the
 # next `git pull` can't conflict. --keep-cache skips this.
 if [ "$KEEP_CACHE" = 0 ]; then
     git checkout -q -- cache public_data_climate_gold.json public_data_co2_gold.json 2>/dev/null
     git clean -fdq -- cache
+fi
+
+if [ -n "$PREVIEW_DIR" ]; then
+    # Blocks until Ctrl-C. Files this run didn't produce fall back to the site repo's.
+    .venv/bin/python scripts/preview_site.py --site "$SITE_REPO" --gold-dir "$PREVIEW_DIR"
 fi
 
 [ ${#FAILED[@]} -eq 0 ]

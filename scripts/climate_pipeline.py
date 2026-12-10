@@ -218,6 +218,18 @@ STATIONS = {
         "metric":   True,
         "color":    "#fca5a5",
     },
+    "MCI": {
+        # Kansas City's official threaded record: the Downtown Airport until
+        # NWS moved to Kansas City Intl in Oct 1972. Both IDs verified against
+        # NCEI (TMAX/TMIN): 13988 ends 1972-10-31, 03947 starts 1972-10-01.
+        # "id" is the live segment (cache key, roster).
+        "id":       "USW00003947",
+        "segments": [("USW00013988", None, "1972-10-31"),
+                     ("USW00003947", "1972-11-01", None)],
+        "name":     "Kansas City, MO",
+        "metric":   False,
+        "color":    "#34d399",
+    },
 }
 
 DAILY_COLS = ["date", "year", "month", "tmax", "tmin", "tmean"]
@@ -242,6 +254,7 @@ STATION_NOTES = {
     "SFO": "San Francisco Intl — bayside airport, not downtown.",
     "DCA": "Reagan National — Washington DC's official record station.",
     "YYZ": "Toronto Pearson — stitched across Environment Canada's 2013 ID change (CAN06158733 → CAN06158731); the pre-2013 ID alone gives an even steeper trend, so the seam isn't driving it.",
+    "MCI": "Kansas City Intl since Nov 1972, Downtown Airport before — the NWS threaded record, stitched like Toronto.",
     "MCO": "Orlando Intl — NOAA has no complete years 1971–1974, so the trend fits 52 of 56.",
 }
  

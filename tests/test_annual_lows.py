@@ -63,5 +63,17 @@ class AnnualLows(unittest.TestCase):
         self.assertEqual(len(s["missing"]), len(cp.STATIONS) - 2)
 
 
+class KansasCityStation(unittest.TestCase):
+    def test_segments_are_contiguous_and_live_id_last(self):
+        cfg = cp.STATIONS["MCI"]
+        (old, _, old_end), (new, new_start, new_end) = cfg["segments"]
+        self.assertEqual((old, new), ("USW00013988", "USW00003947"))
+        gap = pd.Timestamp(new_start) - pd.Timestamp(old_end)
+        self.assertEqual(gap, pd.Timedelta(days=1))   # no overlap, no hole
+        self.assertIsNone(new_end)
+        self.assertEqual(cfg["id"], new)
+        self.assertEqual(len(cp.STATIONS), 25)
+
+
 if __name__ == "__main__":
     unittest.main()
