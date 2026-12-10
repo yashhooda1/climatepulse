@@ -38,8 +38,10 @@ if [ -f "$ENV_FILE" ]; then set -a; source "$ENV_FILE"; set +a; fi
 
 # The Action commits cache/ and the climate gold back to this repo daily. Start
 # from its latest state, and refuse to run over uncommitted edits.
-if ! git diff --quiet -- cache public_data_climate_gold.json public_data_co2_gold.json; then
-    echo "!! uncommitted changes in cache/ or the gold files; commit or discard them first" >&2
+# data/bronze/inmet holds São Paulo's per-year INMET extracts, which the Action
+# also commits — treat them like cache/.
+if ! git diff --quiet -- cache data/bronze/inmet public_data_climate_gold.json public_data_co2_gold.json; then
+    echo "!! uncommitted changes in cache/, data/bronze/inmet or the gold files; commit or discard them first" >&2
     exit 1
 fi
 git pull --ff-only -q || echo "!! git pull failed; running against the current checkout"
@@ -101,8 +103,10 @@ fi
 # Leave cache/ and the tracked gold as the Action last committed them, so the
 # next `git pull` can't conflict. --keep-cache skips this.
 if [ "$KEEP_CACHE" = 0 ]; then
-    git checkout -q -- cache public_data_climate_gold.json public_data_co2_gold.json 2>/dev/null
+    git checkout -q -- cache data/bronze/inmet public_data_climate_gold.json public_data_co2_gold.json 2>/dev/null
     git clean -fdq -- cache
+    # New INMET year extracts go too; the hand-made BDMEP seed never does.
+    git clean -fdq -e 83781.csv -- data/bronze/inmet
 fi
 
 if [ -n "$PREVIEW_DIR" ]; then

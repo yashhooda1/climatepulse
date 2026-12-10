@@ -232,9 +232,14 @@ bash scripts/run_local.sh climate --preview   # refresh, then open yashhooda.ai 
 No Vercel, no Node; other `/api` routes return 404. To preview without a run:
 `python scripts/preview_site.py` (`--site`, `--gold-dir`, `--port`, `--no-open`).
 
-The Action stays the scheduled writer of `cache/`: the script starts from its
-latest commit and puts `cache/` back afterwards, so a later `git pull` can't
-conflict (`--keep-cache` leaves it). Single pipelines still run directly:
+The Action stays the scheduled writer of `cache/` and `data/bronze/inmet/`:
+the script starts from its latest commit and puts both back afterwards, so a
+later `git pull` can't conflict (`--keep-cache` leaves them). Your BDMEP seed
+`data/bronze/inmet/83781.csv` is never cleaned up, even before you commit it.
+
+All 31 cities run locally, including Mexico City (SMN) and São Paulo (INMET),
+which need no token. São Paulo reuses the yearly extracts already in the repo,
+so a local run only downloads years that are missing. Single pipelines still run directly:
 
 ```bash
 export NOAA_TOKEN=your_token
