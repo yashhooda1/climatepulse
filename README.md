@@ -20,7 +20,7 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 
 | Pipeline | Source | Output | Cadence |
 |---|---|---|---|
-| `climate_pipeline.py` | NOAA GHCN-Daily (24 stations) + humidity (AUS/IAH) | `public_data_climate_gold.json` | Daily |
+| `climate_pipeline.py` | NOAA GHCN-Daily (25 stations) + humidity (AUS/IAH) | `public_data_climate_gold.json` | Daily |
 | `hurricane_pipeline.py` | HURDAT2 + NHC ATCF best track · NOAA PSL SST · NASA GISTEMP | `public_data_hurricanes_gold.json` | Daily |
 | `sealevel_pipeline.py` | NOAA/STAR satellite altimetry + NOAA CO-OPS tide gauges | `public_data_sealevel_gold.json` | Daily |
 | `eia_grid_pipeline.py` | EIA API v2 (`ELETPUS`) | `public_data_us_grid_gold.json` | Daily |
@@ -30,7 +30,7 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 
 ### 🌡 Climate — the core pipeline
 
-**Bronze → Silver → Gold** across **24 NOAA stations**, 1970–present. **Houston is the home station**; New York City (Central Park) is its reference — the two largest U.S. cities:
+**Bronze → Silver → Gold** across **25 NOAA stations**, 1970–present. **Houston is the home station**; New York City (Central Park) is its reference — the two largest U.S. cities:
 
 | Code | Station | GHCN ID | Climate |
 |---|---|---|---|
@@ -58,6 +58,7 @@ The data-engineering backend for [yashhooda.ai](https://www.yashhooda.ai) — si
 | MCO | Orlando, FL | `USW00012815` | Humid subtropical, inland Florida (Orlando Intl) |
 | ANC | Anchorage, AK | `USW00026451` | Subarctic, 61°N (Ted Stevens Intl) |
 | YYZ | Toronto, Canada | `CAN06158733` → `CAN06158731` | Humid continental (Pearson — stitched, see below) |
+| MCI | Kansas City, MO | `USW00013988` → `USW00003947` | Humid continental, Great Plains (Downtown → KCI, stitched like Toronto) |
 
 #### 🏠 Houston vs New York City — winters and humidity
 
@@ -73,9 +74,9 @@ Humidity fails soft: if the API is down, the previous run's humidity block is ca
 - **Silver** — cleaned + feature-engineered: `tmean`, `winter_year`, 80°F-day flags, plus a sanity guard dropping physically impossible values
 - **Gold** — annual/seasonal aggregations + linear-regression trend metrics per station
 
-#### 🧊 Coldest reading of the year — all 24 cities
+#### 🧊 Coldest reading of the year — all 25 cities
 
-Every station block carries `annual_lows`: the lowest daily minimum (Tmin) recorded in each calendar year, in **both °F (`tmin_f`) and °C (`tmin_c`)**, with the date, how many days tied that low, and two flags. `partial` marks the in-progress year; `complete` says whether the year passed the same 12-month coverage guard as `yearly`. A sparse year can have missed its coldest night, so it is flagged, not dropped. The top-level `year_lows` block ranks all 24 cities by their coldest reading of the current year (coldest first), built from those station blocks so the two can't disagree.
+Every station block carries `annual_lows`: the lowest daily minimum (Tmin) recorded in each calendar year, in **both °F (`tmin_f`) and °C (`tmin_c`)**, with the date, how many days tied that low, and two flags. `partial` marks the in-progress year; `complete` says whether the year passed the same 12-month coverage guard as `yearly`. A sparse year can have missed its coldest night, so it is flagged, not dropped. The top-level `year_lows` block ranks all 25 cities by their coldest reading of the current year (coldest first), built from those station blocks so the two can't disagree.
 
 The dashboard reads both, and its imperial/metric switcher converts every temperature on the page, so the pipeline itself stays in °F (plus the °C column here).
 
@@ -146,7 +147,7 @@ From the current gold data (57 years, 1970–present):
 
 Two patterns hold across stations: **winter nighttime lows warm faster than annual averages** — a greenhouse-gas fingerprint distinct from urban heat island effects — and low-latitude cities show the sharpest growth in extreme-heat days.
 
-With 24 stations the dataset now spans a genuine climatic range: **Helsinki at 60°N** (high-latitude amplification, where warming should be fastest), through the **maritime European cluster** (Amsterdam, Brussels, Paris, London — sea-moderated, narrow seasonal swings), to **Mediterranean Rome**, **continental Chicago**, **coastal Los Angeles**, and **monsoon Delhi**. That spread is the point: the same regression run against very different climates.
+With 25 stations the dataset now spans a genuine climatic range: **Helsinki at 60°N** (high-latitude amplification, where warming should be fastest), through the **maritime European cluster** (Amsterdam, Brussels, Paris, London — sea-moderated, narrow seasonal swings), to **Mediterranean Rome**, **continental Chicago** and **Kansas City**, **coastal Los Angeles**, and **monsoon Delhi**. That spread is the point: the same regression run against very different climates.
 
 > Dashboard "Signal" lines are **computed from this gold data at render time**, not hardcoded — so no figure in the UI can drift from what the pipeline actually produced. Per-decade numbers for newly added stations populate on their first full run.
 
@@ -212,7 +213,14 @@ Secrets go in `~/.config/climatepulse.env` (`NOAA_TOKEN=…`, `EIA_API_KEY=…`)
 bash scripts/run_local.sh                    # climate + hurricane + sealevel + eia
 bash scripts/run_local.sh hurricane --publish   # one pipeline, then push to yashhooda.ai
 FULL_REFRESH=true bash scripts/run_local.sh climate   # ignore the cache, refetch 1970-present
+bash scripts/run_local.sh climate --preview   # refresh, then open yashhooda.ai locally on the new data
 ```
+
+`--preview` serves the site repo on `http://127.0.0.1:8787/#climate` and answers
+`/api/climate`, `/api/co2`, `/api/hurricanes` and `/api/sealevel` from this run's gold
+(falling back to the site's copy), so you can check the dashboard before `--publish`.
+No Vercel, no Node; other `/api` routes return 404. To preview without a run:
+`python scripts/preview_site.py` (`--site`, `--gold-dir`, `--port`, `--no-open`).
 
 The Action stays the scheduled writer of `cache/`: the script starts from its
 latest commit and puts `cache/` back afterwards, so a later `git pull` can't
