@@ -249,6 +249,21 @@ python scripts/climate_pipeline.py      # or any other pipeline
 FULL_REFRESH=true python scripts/climate_pipeline.py   # force a full historical rebuild
 ```
 
+### 💻 Proof of concept — a full local run (MacBook Pro, Dec 11, 2026)
+
+The whole 31-city refresh running on a MacBook Pro (M5 Pro) with `run_local.sh`, the
+same code the nightly Action runs. Screenshots are in
+[`docs/local-run/2026-12-11/`](docs/local-run/2026-12-11/), in run order:
+
+| | |
+|---|---|
+| ![git pull, then run_local.sh climate starting](docs/local-run/2026-12-11/01-pull-and-start.png) | ![Anchorage through São Paulo](docs/local-run/2026-12-11/02-cities-anc-to-sao.png) |
+| **1 · Pull, then refresh.** `git pull` brings down what the Action committed (São Paulo's INMET extracts, Lisbon's rebuilt cache); the run starts incremental — cache through 2024, fetch 2025–2026. | **2 · Every source in one run.** Stitched Toronto and Kansas City, Lisbon's same-station GSOD fill, Mexico City from SMN (*OPERANDO, data to December 2026*), São Paulo from saved INMET extracts, Athens' dead NOAA feed (0 records in 2026). |
+| ![Toronto through the start of the summary](docs/local-run/2026-12-11/03-cities-yyz-to-summary.png) | ![Gold summary for all 31 cities](docs/local-run/2026-12-11/04-summary-31-cities.png) |
+| **3 · Quality guards.** Each city lists the low-coverage years it dropped before anything is fitted; then the dew-point join for Austin, Houston and New York (17 complete winters). | **4 · The gold file.** `public_data_climate_gold.json` through 2026-12-06 — °F/decade, complete years and freshness for 31 cities; Rome, Delhi and Athens flagged stale; 2026's coldest: Anchorage, −17.0°F / −27.2°C on Jan 8. |
+| ![Second run with --preview](docs/local-run/2026-12-11/05-preview-run-cities.png) | ![preview_site.py serving the dashboard](docs/local-run/2026-12-11/06-preview-serving.png) |
+| **5 · Again, with `--preview`.** Identical results on a second pass; the cache makes reruns cheap. | **6 · The dashboard, locally.** `preview_site.py` serves yashhooda.ai on `127.0.0.1:8787` with `/api/climate` answered from this run's gold (HTTP 200). |
+
 `find_stations.py` discovers and TMAX-verifies GHCN station IDs **before** you add them — see *Adding a station* above. Never skip it: the climate pipeline aborts the whole run if a single station returns no data, so one bad ID stops every city from refreshing.
 
 ---
