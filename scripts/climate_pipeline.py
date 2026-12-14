@@ -55,6 +55,34 @@ NOAA_CALLS      = 0
 class QuotaExhausted(Exception):
     pass
 
+# ── NOAA outage breaker ──────────────────────────────────────────────────────
+# On 2026-12-14 (NCEI cloud migration) every NOAA endpoint — CDO, access-
+# services, GSOD — answered 503 for the whole run. Each city then fell back to
+# its cache (≤ STABLE_THROUGH), read as "ends 2024-12-31", and the regression
+# guard reported 29 separate regressions for what was one upstream outage.
+# After NOAA_DOWN_AFTER server errors in a row, stop calling NOAA for the rest
+# of the run, carry last run's gold forward for NOAA cities, and report the
+# outage once. Any successful NOAA response resets the streak.
+NOAA_DOWN_AFTER = 8
+NOAA_5XX_STREAK = 0
+NOAA_5XX_TOTAL  = 0
+NOAA_DOWN       = False
+
+def noaa_get(url, **kw):
+    """requests.get for NOAA endpoints; feeds the outage breaker."""
+    global NOAA_5XX_STREAK, NOAA_5XX_TOTAL, NOAA_DOWN
+    r = requests.get(url, **kw)
+    if r.status_code >= 500:
+        NOAA_5XX_STREAK += 1
+        NOAA_5XX_TOTAL  += 1
+        if NOAA_5XX_STREAK >= NOAA_DOWN_AFTER and not NOAA_DOWN:
+            NOAA_DOWN = True
+            print(f"  ✗ NOAA/NCEI: {NOAA_5XX_STREAK} server errors in a row "
+                  f"(last HTTP {r.status_code}) — treating NOAA as down for this run")
+    elif r.status_code == 200:
+        NOAA_5XX_STREAK = 0
+    return r
+
 # Home station: drives the dashboard's KPI strip, default comparison and the
 # home_vs block. New York City is the reference: the two largest U.S. cities,
 # Gulf Coast vs Northeast. Austin stays in the set as an ordinary station.
@@ -467,7 +495,7 @@ def fetch_year(station_id, year):
         for attempt in range(3):
             try:
                 NOAA_CALLS += 1
-                r = requests.get(url, params=params, headers=headers, timeout=30)
+                r = noaa_get(url, params=params, headers=headers, timeout=30)
                 if r.status_code == 429:
                     if rate_limited >= len(QUOTA_BACKOFF_S):
                         raise QuotaExhausted(f"{station_id} {year}: still 429 after "
@@ -517,10 +545,14 @@ def fetch_bulk(station_cfg, years):
         "units":     "standard",       # °F, same as CDO units=standard
     }
     for attempt in range(3):
+        if NOAA_DOWN:
+            return None
         try:
-            r = requests.get(HUMIDITY_URL, params=params, timeout=180)
+            r = noaa_get(HUMIDITY_URL, params=params, timeout=180)
             if r.status_code != 200:
                 print(f"    bulk HTTP {r.status_code} (attempt {attempt + 1})")
+                if NOAA_DOWN:
+                    return None
                 time.sleep(5 * (attempt + 1))
                 continue
             df = pd.read_csv(io.StringIO(r.text))
@@ -555,8 +587,11 @@ def fetch_gsod(gsod_id, years):
         "dataTypes": "MAX,MIN",
         "format":    "csv",
     }
+    if NOAA_DOWN:
+        print(f"    GSOD {gsod_id}: NOAA down this run — skipped")
+        return None
     try:
-        r = requests.get(HUMIDITY_URL, params=params, timeout=180)
+        r = noaa_get(HUMIDITY_URL, params=params, timeout=180)
         if r.status_code != 200:
             print(f"    GSOD {gsod_id} HTTP {r.status_code}")
             return None
@@ -630,6 +665,9 @@ def fetch_noaa(station_cfg, years):
     if station_cfg.get("source"):
         # National weather service, not NOAA: no CDO quota, no token.
         return fetch_national(station_cfg, years)
+    if NOAA_DOWN:
+        print("  NOAA down this run — skipping fetch.")
+        return None
     if station_cfg.get("segments"):
         # Bulk-only: CDO's per-year fetch can't know which ID owns which dates.
         return fetch_segmented(station_cfg, years)
@@ -649,7 +687,10 @@ def fetch_noaa(station_cfg, years):
         return None
 
     all_rows = []
+    errs_before = NOAA_5XX_TOTAL
     for year in years:
+        if NOAA_DOWN:
+            break
         try:
             rows = fetch_year(station_cfg["id"], year)
         except QuotaExhausted as e:
@@ -661,6 +702,12 @@ def fetch_noaa(station_cfg, years):
         all_rows.extend(rows)
         print(f"    {year}: {len(rows)} records")
         time.sleep(0.5)
+
+    # CDO answered with server errors and gave nothing: try the same years
+    # through access-services, a separate NOAA front door (no token, no quota).
+    if not all_rows and NOAA_5XX_TOTAL > errs_before and not NOAA_DOWN:
+        print("    CDO server errors — trying access-services for the same years")
+        return fetch_bulk(station_cfg, years)
 
     return pd.DataFrame(all_rows) if all_rows else None
 
@@ -747,8 +794,11 @@ def fetch_humidity(station_id):
         "units":     "standard",       # ADPT in °F
     }
     for attempt in range(3):
+        if NOAA_DOWN:
+            print("    humidity: NOAA down this run — skipped")
+            return None
         try:
-            r = requests.get(HUMIDITY_URL, params=params, timeout=90)
+            r = noaa_get(HUMIDITY_URL, params=params, timeout=90)
             if r.status_code != 200:
                 print(f"    humidity HTTP {r.status_code} (attempt {attempt + 1})")
                 time.sleep(5 * (attempt + 1))
@@ -1156,6 +1206,14 @@ def main():
                 print(f"  Quota exhausted and no existing block for {code} — skipping")
             continue
 
+        # NOAA down: same as the quota case — last run's block stays as it was,
+        # the cache is not rewritten, and the next healthy run catches up.
+        if NOAA_DOWN and df_raw is None and not cfg.get("source") \
+                and existing and existing.get(code, {}).get("yearly"):
+            print(f"  NOAA down — carrying forward existing gold block for {code}")
+            result[code] = dict(existing[code], noaa_down=True)
+            continue
+
         fresh  = (process(df_raw)
                   if df_raw is not None and not df_raw.empty else None)
 
@@ -1314,6 +1372,7 @@ def main():
     result["regressed"]        = regressed
     result["quota_exhausted"]  = QUOTA_EXHAUSTED
     result["noaa_calls"]       = NOAA_CALLS
+    result["noaa_down"]        = NOAA_DOWN
 
     # Write BEFORE any staleness exit — the healthy cities should still update.
 
@@ -1349,7 +1408,21 @@ def main():
             with open(summary, "a") as fh:
                 fh.write(f"### ⚠ {msg}\n")
 
-    if regressed:
+    # One outage, one line. Cities fetched before the breaker tripped show up
+    # in `regressed`; during an outage those are the same event, not 29 faults.
+    if NOAA_DOWN:
+        held = [c for c in STATIONS
+                if result[c].get("noaa_down") or result[c].get("regression_held")]
+        msg = (f"NOAA/NCEI UNAVAILABLE — {NOAA_5XX_TOTAL} server errors, previous data "
+               f"kept for {len(held)} cities ({', '.join(held) or 'none'}). Nothing was "
+               f"lost; rerun once NOAA is back.")
+        print(f"::warning title=NOAA unavailable::{msg}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as fh:
+                fh.write(f"### ⚠ {msg}\n")
+
+    if regressed and not NOAA_DOWN:
         msg = ("COVERAGE REGRESSED (previous data kept) — "
                + ", ".join(regressed))
         print(f"::warning title=Coverage regression::{msg}")
