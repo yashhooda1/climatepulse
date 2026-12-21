@@ -30,7 +30,6 @@ from zoneinfo import ZoneInfo
 OUT_PATH = Path(__file__).parent.parent / "agent_context_gold.json"
 GH_USER  = "yashhooda1"
 CHICAGO  = ZoneInfo("America/Chicago")
-HOUSTON_MARATHON = datetime(2027, 1, 17, tzinfo=timezone.utc)
 METERS_PER_MILE = 1609.34
 UA = "ClimatePulse/1.0 (agent-context)"
 
@@ -141,16 +140,12 @@ def build_running(activities, now, start, end):
     longest = max(runs, key=lambda a: a.get("distance", 0), default=None)
     long_run  = round(longest.get("distance", 0) / METERS_PER_MILE, 1) if longest else 0
     long_pace = _pace(longest.get("moving_time", 0), longest.get("distance", 0)) if longest else None
-    days_to = max(0, (HOUSTON_MARATHON - now).days)
     span = f"{_md(start)}–{_md(end - timedelta(days=1))}"
     summary = (f"{week_miles} mi last week ({span}) across {len(runs)} run(s)"
                + (f"; longest {long_run} mi" + (f" @ {long_pace}/mi" if long_pace else "") if long_run else "")
-               + f". {days_to} days to the Chevron Houston marathon (Jan 17, 2027).")
+               + ".")
     return {"week_miles": week_miles, "week_runs": len(runs), "recent": recent,
             "longest_run_miles": long_run,
-            "days_to_chevron_houston_marathon": days_to,
-            "days_to_chevron": days_to,
-            "days_to_houston": days_to,
             "week_start": start.date().isoformat(),
             "week_end": (end - timedelta(days=1)).date().isoformat(),
             "summary": summary}
