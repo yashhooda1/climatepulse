@@ -190,6 +190,11 @@ def probe(label, url, headers, dead_statuses=(401, 403), secret="", note="") -> 
         why = " ".join(body.decode(errors="replace").split())[:160]
         if secret:
             why = why.replace(secret, "***")
+        if "Access Denied" in why and why.lstrip().startswith("<"):
+            # A CDN's HTML block page (EIA's edge since Dec 19, 2026): the
+            # request never reached the API, so the key itself is untested.
+            return Result(label, SOFT, f"blocked by the provider's network before the key was checked "
+                                       f"(HTTP {status} Access Denied page) — key untested" + note)
         return Result(label, DEAD, f"**rejected (HTTP {status})** — key is invalid, revoked, or out of quota"
                                    + (f"; provider says: `{why}`" if why else "") + note)
     if 200 <= status < 300:
