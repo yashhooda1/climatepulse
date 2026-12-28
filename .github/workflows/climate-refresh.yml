@@ -92,9 +92,17 @@ jobs:
           if [ "${{ steps.sealevel.outcome }}"  = "failure" ]; then FAILED="$FAILED sealevel"; fi
           if [ "${{ steps.eia.outcome }}"       = "failure" ]; then FAILED="$FAILED eia"; fi
 
-          if [ -n "$FAILED" ]; then
-            echo "::warning title=Stale feeds::not regenerated:$FAILED"
-            echo "### ⚠ Stale feeds:$FAILED" >> "$GITHUB_STEP_SUMMARY"
+          # The scripts exit 0 when they skip (e.g. EIA 403 → "last-good file
+          # preserved"), so the step outcome alone misses them. A feed whose
+          # gold file wasn't rewritten this run is stale either way.
+          STALE=""
+          [ public_data_hurricanes_gold.json -nt /tmp/run-start ] || STALE="$STALE hurricane"
+          [ public_data_sealevel_gold.json   -nt /tmp/run-start ] || STALE="$STALE sealevel"
+          [ public_data_us_grid_gold.json    -nt /tmp/run-start ] || STALE="$STALE eia"
+
+          if [ -n "$STALE" ]; then
+            echo "::warning title=Stale feeds::not regenerated:$STALE"
+            echo "### ⚠ Stale feeds:$STALE" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "all analytics feeds regenerated"
           fi
