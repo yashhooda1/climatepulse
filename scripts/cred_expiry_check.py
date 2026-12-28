@@ -180,12 +180,18 @@ def check_github_pat() -> list:
 
 
 # Liveness probes. Each entry: (label, env var(s), url builder, header builder, dead-status set)
-def probe(label, url, headers, dead_statuses=(401, 403)) -> Result:
+def probe(label, url, headers, dead_statuses=(401, 403), secret="", note="") -> Result:
     status, _, body = request(url, headers)
     if status is None:
         return Result(label, SOFT, f"endpoint unreachable — {body.decode(errors='replace')[:120]}")
     if status in dead_statuses:
-        return Result(label, DEAD, f"**rejected (HTTP {status})** — key is invalid, revoked, or out of quota")
+        # Say why the provider refused (e.g. EIA's API_KEY_INVALID vs a block),
+        # with the secret scrubbed in case the body echoes it back.
+        why = " ".join(body.decode(errors="replace").split())[:160]
+        if secret:
+            why = why.replace(secret, "***")
+        return Result(label, DEAD, f"**rejected (HTTP {status})** — key is invalid, revoked, or out of quota"
+                                   + (f"; provider says: `{why}`" if why else "") + note)
     if 200 <= status < 300:
         return Result(label, OK, "authenticates")
     return Result(label, SOFT, f"unexpected HTTP {status} — probably upstream, worth a look")
@@ -212,6 +218,10 @@ def check_others() -> list:
             f"https://api.eia.gov/v2/?api_key={urllib.parse.quote(eia)}",
             {"User-Agent": "climatepulse-cred-check"},
             dead_statuses=(401, 403),
+            secret=eia,
+            # EIA keys are letters and digits only; anything else was pasted wrong.
+            note=f" (stored value: {len(eia)} chars, "
+                 f"{'letters/digits only' if eia.isalnum() else 'has other characters'})",
         ))
     else:
         results.append(Result("EIA_API_KEY", SKIP, "not configured"))
